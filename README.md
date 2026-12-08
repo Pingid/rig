@@ -1,7 +1,15 @@
 # rig
 
-CLI for managing remote boxes over SSH: run commands, push/pull files, install
-packages, and open tunnels against a `REMOTE` host.
+Work with your servers over SSH through short aliases: run commands, open
+shells, copy files and forward ports, with TAB completion that reaches into the
+remote machine.
+
+```sh
+rig alias add prod root@165.227.230.38 -i ~/.ssh/prod_ed25519
+rig prod: systemctl status caddy
+rig cp ./dist/ prod:/var/www/site
+rig tunnel 5432
+```
 
 ## Install
 
@@ -17,105 +25,152 @@ brew install rig
 ```sh
 nix profile install github:Pingid/rig
 # or, without installing:
-nix run github:Pingid/rig -- ssh
+nix run github:Pingid/rig -- --help
 ```
 
-The Nix build wraps `rig` with its runtime dependencies (`ssh`, `rsync`,
-`scp`, `curl`), so it works on a minimal profile.
+The Nix build puts `ssh`, `tar` and `rsync` on the wrapped binary's `PATH`,
+so it works on a minimal profile.
 
-### Manual
+### Cargo
 
-Download a release archive from the [releases page](https://github.com/Pingid/rig/releases),
-extract it, and symlink `src/bin.sh` onto your `PATH` as `rig`. Keep `VERSION`
-in the directory above `src/`; `rig version` reads it from there.
+```sh
+cargo install --git https://github.com/Pingid/rig
+```
+
+`rig` uses the system `ssh`, so `~/.ssh/config`, your agent and
+`known_hosts` all keep working.
 
 ## Usage
 
-```sh
-rig                       # show usage (exit 1)
-rig help                  # show usage (exit 0)
-rig version               # print the installed version
-rig ssh                   # ssh into REMOTE
-rig run <cmd>             # run a command on REMOTE
-rig apt <args>            # run apt non-interactively on REMOTE
-rig push <from> <to>      # rsync files to REMOTE
-rig pull <from> <to>      # rsync files from REMOTE
-rig scp <from> <to>       # copy a file to REMOTE
-rig install <target>      # install node/docker/tailscale on REMOTE
-rig tunnel <port>         # forward a local port to REMOTE
-```
-
-`rig run` passes its argument to the remote login shell, which parses it once.
-Quote it the way you want the remote to see it:
+### Aliases
 
 ```sh
-rig run 'systemctl status nginx'
-rig run 'echo $HOME'          # expands on the remote
-rig run "echo $HOME"          # expands locally, before it is sent
+rig alias add prod root@165.227.230.38:2222 -i ~/.ssh/id_ed25519
+rig alias add staging deploy@staging.example.com
+echo "$PASS" | rig alias add box root@10.0.0.8 --password-stdin
+rig alias add prod root@new-host --force     # replace an existing alias
+rig alias list
+rig alias remove staging
 ```
+
+A target is `[user@]host[:port]`. Alias names can't contain `:`, `/` or spaces.
+A password given with `--password-stdin` is stored in plain text in
+`rig.toml` (written with mode `0600`). Prefer a key where you can.
+
+### Choosing a server
+
+```sh
+rig use                   # show the active target
+rig use prod              # make prod the default
+rig use prod:/var/www     # ...and start commands in /var/www
+```
+
+When a command doesn't name a server, rig picks one in this order:
+
+1. `-t <alias[:dir]>`, or an `alias:[dir]` shorthand on the command line
+2. the `default` saved by `rig use`
+3. the only alias, if exactly one is configured
+
+### Running commands
+
+```sh
+rig : ls -la                       # on the default server
+rig prod: systemctl status caddy   # on a specific server
+rig prod:/var/www ./deploy.sh      # ...in a working directory
+rig :/var/www git status           # default server, other directory
+rig run -t prod uptime             # long form
+
+rig prod:                          # open a login shell
+rig prod:/var/www                  # ...starting in /var/www
+rig -i : htop                      # allocate a TTY for interactive programs
+```
+
+The exit status of the remote command is passed through.
+
+### Copying files
+
+```sh
+rig cp ./data prod:/root/backups           # creates /root/backups/data
+rig cp ./dist/ prod:/var/www/site          # trailing slash: copy the contents
+rig cp prod:~/logs/ ./logs --progress      # show bytes and speed
+rig cp staging:/var/backups/db.dump prod:/var/restore   # server to server
+rig cp ./big prod:/srv --rsync             # skip files already there
+```
+
+`cp` streams `tar` over SSH, compressed unless you pass `--fast`. `--rsync`
+uses `rsync` instead, for local-to-server copies. To name a local path that
+contains `:`, prefix it with `./`.
+
+### Forwarding a port
+
+```sh
+rig tunnel 5432               # localhost:5432 -> server's localhost:5432
+rig tunnel 8080:3000          # localhost:8080 -> server's localhost:3000
+rig tunnel -t staging 6379
+```
+
+The tunnel stays open until you press Ctrl-C.
+
+### Shell completion
+
+```sh
+source <(COMPLETE=zsh rig)      # ~/.zshrc
+source <(COMPLETE=bash rig)     # ~/.bashrc
+COMPLETE=fish rig | source      # ~/.config/fish/config.fish
+```
+
+TAB then completes alias names, remote paths after `alias:`, and remote
+commands and their flags. The flags come from the server's `fish` if it has
+one, and otherwise from `bash`, which completes only file names. Lookups reuse
+one SSH connection and give up after 5 seconds.
 
 ## Configuration
 
-Two variables are read: `REMOTE` (e.g. `root@165.227.230.38`) and the optional
-`REMOTE_KEY`, a path to an SSH identity file.
+rig reads the nearest `rig.toml` walking up from the current directory, and
+falls back to `${XDG_CONFIG_HOME:-~/.config}/rig/rig.toml`. Commands that
+change the config write to that same file, so a project can keep its own
+aliases and default in a `rig.toml` at its root.
 
-They are resolved in this order, lowest priority first:
+```toml
+default = "prod:/var/www"
 
-| Source | Path |
-| --- | --- |
-| global config | `${XDG_CONFIG_HOME:-~/.config}/rig/config` |
-| local config | `./.rig.env` |
-| environment | `REMOTE=other rig ssh` |
+[alias.prod]
+host = "165.227.230.38"
+user = "root"
+port = 2222
+key_file = "~/.ssh/prod_ed25519"
 
-so the environment is always a one-off override. Config files are
-`KEY=VALUE` per line; `#` starts a comment, values may be quoted, and keys
-other than `REMOTE` and `REMOTE_KEY` are ignored.
-
-Running a command with no remote configured prompts for one and offers to save
-it locally or globally. With no terminal attached it fails instead of hanging.
-
-### Migrating from older versions
-
-Earlier versions stored config in a `.env` beside the script and read a bare
-`./.env` from the working directory. Both are still read when no new-style
-config exists, with a deprecation warning, but are never written to. Move them:
-
-```sh
-mkdir -p ~/.config/rig && mv <install-dir>/src/.env ~/.config/rig/config
-mv ./.env ./.rig.env
+[alias.staging]
+host = "10.0.0.5"
+user = "deploy"
 ```
 
-The script-adjacent location never really worked: it is read-only under Nix and
-discarded by every `brew upgrade`.
+Only `host` is required. You can edit the file by hand. When rig itself
+writes it, it uses inline tables.
 
 ## Development
 
 ```sh
-nix develop          # shellcheck, shfmt and bats on PATH
-shellcheck -x src/*.sh test/helper.bash
-shfmt -d src/ test/  # indent width comes from .editorconfig
-bats test/
-nix flake check      # build + lint + tests
+nix develop                              # cargo, clippy, rustfmt on PATH
+cargo fmt --check
+cargo clippy --all-targets -- -D warnings
+cargo test
+nix flake check                          # build + tests + fmt + clippy
 ```
 
-The test suite puts stub `ssh`/`rsync`/`scp` binaries on `PATH` that echo their
-argv, so it asserts on the exact command `rig` would have run without touching
-the network.
-
-`rig` targets **bash 3.2**, which is what `/usr/bin/env bash` resolves to on a
-stock macOS. That rules out associative arrays and `mapfile`, and means
-`"${arr[@]}"` on an empty array is an error under `set -u` — empty-capable
-arrays are written `${arr[@]+"${arr[@]}"}`. CI re-runs the suite against
-`/bin/bash` on macOS to keep that honest.
+The integration tests in `tests/cli.rs` run the real binary against a
+throwaway config. A fake `ssh` on `PATH` runs the "remote" command locally, so
+the tests need no server. The completion tests need `fish` installed, because
+only fish provides flag completions.
 
 ## Releasing
 
-1. Bump `VERSION`.
-2. Commit it.
+1. Bump `version` in `Cargo.toml`, then run `cargo check` to update `Cargo.lock`.
+2. Commit both files.
 3. Push a tag matching `v*.*.*` (e.g. `v0.2.0`).
 
-The [release workflow](.github/workflows/release.yml) first checks that
-`VERSION` matches the tag — the source archive is built from the tag, so a
-mismatch would ship the wrong `VERSION` and `flake.nix` reads it. It then
-builds the archive, publishes it as a GitHub release, and commits the new
-version, URL, and checksum into `Formula/rig.rb` on the default branch.
+The [release workflow](.github/workflows/release.yml) first checks that the
+`Cargo.toml` version matches the tag, because the archive is built from the
+tag. It then publishes the source archive as a GitHub release and commits the
+new version, URL and checksum into `Formula/rig.rb`, which builds from that
+archive with Cargo.

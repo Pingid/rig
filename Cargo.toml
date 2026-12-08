@@ -1,0 +1,29 @@
+[package]
+name = "rig"
+version = "0.0.2"
+edition = "2024"
+rust-version = "1.85"
+description = "Work with your servers over SSH through short aliases"
+license = "MIT"
+repository = "https://github.com/Pingid/rig"
+
+[dependencies]
+anyhow = "1.0.105"
+clap = { version = "4.6.10", features = ["derive", "unstable-markdown"] }
+clap_complete = { version = "4.6.12", features = [
+    "unstable-doc",
+    "unstable-dynamic",
+] }
+
+facet = "0.46.5"
+facet-core = "0.46.5"
+facet-format = "0.47.1"
+facet-reflect = "0.46.5"
+facet-toml = "0.46.1"
+
+[profile.dev]
+split-debuginfo = "unpacked"
+debug = 1
+
+[profile.dev.package."*"]
+opt-level = 2

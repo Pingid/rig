@@ -16,17 +16,18 @@ jobs:
         with:
           fetch-depth: 0
 
-      # The archive is built from the tag, so VERSION has to be correct
-      # *before* the tag is pushed -- rewriting it afterwards would still
-      # ship a stale VERSION inside the tarball, and flake.nix reads it.
-      # Release procedure: bump VERSION, commit, then tag.
-      - name: Check VERSION matches the tag
+      # The archive is built from the tag, so the Cargo.toml version has to be
+      # correct *before* the tag is pushed -- rewriting it afterwards would
+      # still ship a stale version inside the tarball, and flake.nix and
+      # `rig --version` both read it.
+      # Release procedure: bump Cargo.toml (and Cargo.lock), commit, then tag.
+      - name: Check Cargo.toml version matches the tag
         run: |
           version="${GITHUB_REF_NAME#v}"
-          file_version="$(tr -d '[:space:]' < VERSION)"
-          if [ "$version" != "$file_version" ]; then
-            echo "::error::VERSION is '$file_version' but the tag is '$GITHUB_REF_NAME'." \
-                 "Bump VERSION, commit, and re-tag."
+          crate_version="$(cargo metadata --no-deps --format-version 1 | jq -r '.packages[0].version')"
+          if [ "$version" != "$crate_version" ]; then
+            echo "::error::Cargo.toml version is '$crate_version' but the tag is '$GITHUB_REF_NAME'." \
+                 "Bump Cargo.toml, commit, and re-tag."
             exit 1
           fi
 
