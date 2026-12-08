@@ -1,10 +1,10 @@
 class Rig < Formula
   desc "Work with your servers over SSH through short aliases"
   homepage "https://github.com/Pingid/rig"
-  url "https://github.com/Pingid/rig/releases/download/v0.1.0/rig-0.1.0.tar.gz"
-  sha256 "0000000000000000000000000000000000000000000000000000000000000000"
+  url "https://github.com/Pingid/rig/releases/download/v0.0.2/rig-0.0.2.tar.gz"
+  sha256 "d6ddc57fce206c2e02657f965457ddd68d34d03850d99c9ea6f1f6ba51a341ed"
   license "MIT"
-  version "0.1.0"
+  version "0.0.2"
 
   depends_on "rust" => :build
 

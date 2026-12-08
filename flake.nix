@@ -21,12 +21,14 @@
         # bash alone cannot; the completion tests ask for both.
         nativeCheckInputs = [ pkgs.bash pkgs.fish pkgs.git ];
 
-        # rig shells out to ssh, tar and rsync. Without this the binary works
-        # only when those happen to be on the user's PATH, which is not the
-        # case on a minimal NixOS or nix-darwin profile.
+        # rig shells out to ssh, tar and rsync. These are appended to PATH as a
+        # fallback for minimal profiles that lack them, never prepended: the
+        # user's own ssh must win, because ~/.ssh/config is written for it.
+        # macOS's ssh accepts Apple-only options such as `UseKeychain`, which
+        # nixpkgs' openssh rejects as a fatal config error.
         postInstall = ''
           wrapProgram $out/bin/rig \
-            --prefix PATH : ${pkgs.lib.makeBinPath [
+            --suffix PATH : ${pkgs.lib.makeBinPath [
               pkgs.openssh
               pkgs.gnutar
               pkgs.rsync

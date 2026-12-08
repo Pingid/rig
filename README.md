@@ -28,8 +28,9 @@ nix profile install github:Pingid/rig
 nix run github:Pingid/rig -- --help
 ```
 
-The Nix build puts `ssh`, `tar` and `rsync` on the wrapped binary's `PATH`,
-so it works on a minimal profile.
+The Nix build adds `ssh`, `tar` and `rsync` to the end of the wrapped binary's
+`PATH`, so it works on a minimal profile. Your own `ssh` still comes first, so
+macOS-only options such as `UseKeychain` in `~/.ssh/config` keep working.
 
 ### Cargo
 
