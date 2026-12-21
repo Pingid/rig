@@ -1,0 +1,46 @@
+# Rendered into Formula/rig.rb by .github/workflows/release.yml, which fills in
+# the version and the sha256 of each published release archive. Homebrew ignores
+# files that do not end in `.rb`, so this template is invisible to `brew`.
+class Rig < Formula
+  desc "Work with your servers over SSH through short aliases"
+  homepage "https://github.com/Pingid/rig"
+  version "@VERSION@"
+  license "MIT"
+
+  on_macos do
+    on_arm do
+      url "https://github.com/Pingid/rig/releases/download/v@VERSION@/rig-@VERSION@-aarch64-apple-darwin.tar.gz"
+      sha256 "@SHA256_DARWIN_ARM64@"
+    end
+
+    on_intel do
+      url "https://github.com/Pingid/rig/releases/download/v@VERSION@/rig-@VERSION@-x86_64-apple-darwin.tar.gz"
+      sha256 "@SHA256_DARWIN_X86_64@"
+    end
+  end
+
+  on_linux do
+    on_arm do
+      url "https://github.com/Pingid/rig/releases/download/v@VERSION@/rig-@VERSION@-aarch64-unknown-linux-musl.tar.gz"
+      sha256 "@SHA256_LINUX_ARM64@"
+    end
+
+    on_intel do
+      url "https://github.com/Pingid/rig/releases/download/v@VERSION@/rig-@VERSION@-x86_64-unknown-linux-musl.tar.gz"
+      sha256 "@SHA256_LINUX_X86_64@"
+    end
+  end
+
+  def install
+    bin.install "rig"
+    # rig generates its completions dynamically (`COMPLETE=<shell> rig`), which
+    # is exactly what Homebrew's `:clap` format drives.
+    generate_completions_from_executable(bin/"rig", shell_parameter_format: :clap)
+  end
+
+  test do
+    # Needs no configuration and no network.
+    assert_match version.to_s, shell_output("#{bin}/rig --version")
+    assert_match "alias", shell_output("#{bin}/rig --help")
+  end
+end

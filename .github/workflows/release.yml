@@ -8,19 +8,19 @@ on:
 permissions:
   contents: write
 
+env:
+  CARGO_TERM_COLOR: always
+
 jobs:
-  release:
+  # The archives are built from the tag, so Cargo.toml has to be correct
+  # *before* the tag is pushed -- rewriting it afterwards would still ship a
+  # stale version inside the binary, and `rig --version` reads it.
+  # Release procedure: bump Cargo.toml (and Cargo.lock), commit, then tag.
+  check:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
-
-      # The archive is built from the tag, so the Cargo.toml version has to be
-      # correct *before* the tag is pushed -- rewriting it afterwards would
-      # still ship a stale version inside the tarball, and flake.nix and
-      # `rig --version` both read it.
-      # Release procedure: bump Cargo.toml (and Cargo.lock), commit, then tag.
+      - uses: dtolnay/rust-toolchain@stable
       - name: Check Cargo.toml version matches the tag
         run: |
           version="${GITHUB_REF_NAME#v}"
@@ -31,49 +31,151 @@ jobs:
             exit 1
           fi
 
-      - name: Build release archive
-        id: build
+  build:
+    needs: check
+    name: build ${{ matrix.target }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # Linux binaries are static (musl), so they run on any distro,
+          # including ones with an older glibc than the runner.
+          - target: x86_64-unknown-linux-musl
+            os: ubuntu-latest
+          - target: aarch64-unknown-linux-musl
+            os: ubuntu-24.04-arm
+          # The macOS SDK is universal, so both macOS targets build on the
+          # arm64 runner.
+          - target: x86_64-apple-darwin
+            os: macos-latest
+          - target: aarch64-apple-darwin
+            os: macos-latest
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.target }}
+
+      - name: Install musl toolchain
+        if: contains(matrix.target, 'linux-musl')
+        run: sudo apt-get update && sudo apt-get install -y musl-tools
+
+      - name: Point the musl target at musl-gcc
+        if: contains(matrix.target, 'linux-musl')
+        run: |
+          target_upper="$(echo "${{ matrix.target }}" | tr '[:lower:]-' '[:upper:]_')"
+          echo "CARGO_TARGET_${target_upper}_LINKER=musl-gcc" >> "$GITHUB_ENV"
+
+      - name: Build
+        run: cargo build --release --locked --target ${{ matrix.target }}
+
+      - name: Package
+        shell: bash
         run: |
           version="${GITHUB_REF_NAME#v}"
-          name="rig-${version}"
-          git archive --format=tar.gz --prefix="${name}/" -o "${name}.tar.gz" "$GITHUB_REF_NAME"
-          sha256sum "${name}.tar.gz" > "${name}.tar.gz.sha256"
-          {
-            echo "version=$version"
-            echo "archive=${name}.tar.gz"
-            echo "sha256=$(cut -d' ' -f1 "${name}.tar.gz.sha256")"
-          } >> "$GITHUB_OUTPUT"
+          name="rig-${version}-${{ matrix.target }}"
+          mkdir -p "$name"
+          cp "target/${{ matrix.target }}/release/rig" "$name/"
+          cp README.md LICENSE "$name/"
+          tar -czf "${name}.tar.gz" "$name"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: rig-${{ matrix.target }}
+          path: rig-*-${{ matrix.target }}.tar.gz
+          if-no-files-found: error
+
+  release:
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Generate SHA256SUMS
+        run: |
+          cd dist
+          sha256sum *.tar.gz > SHA256SUMS
+          cat SHA256SUMS
 
       - name: Create GitHub release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           gh release create "$GITHUB_REF_NAME" \
-            "${{ steps.build.outputs.archive }}" \
-            "${{ steps.build.outputs.archive }}.sha256" \
+            dist/*.tar.gz \
+            dist/SHA256SUMS \
             --title "$GITHUB_REF_NAME" \
             --generate-notes
 
-      - name: Update Homebrew formula on default branch
-        env:
-          GH_TOKEN: ${{ github.token }}
-          ARCHIVE: ${{ steps.build.outputs.archive }}
-          VERSION: ${{ steps.build.outputs.version }}
-          SHA256: ${{ steps.build.outputs.sha256 }}
+      # Everything below runs on the default branch so the formula and the Nix
+      # hashes are committed next to the code, not on the detached tag.
+      - name: Check out the default branch
         run: |
           default_branch="${{ github.event.repository.default_branch }}"
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
           git fetch origin "$default_branch"
           git checkout -B "$default_branch" "origin/${default_branch}"
-          sed -i \
-            -e "s|url \".*\"|url \"https://github.com/${GITHUB_REPOSITORY}/releases/download/${GITHUB_REF_NAME}/${ARCHIVE}\"|" \
-            -e "s|sha256 \".*\"|sha256 \"${SHA256}\"|" \
-            -e "s|version \".*\"|version \"${VERSION}\"|" \
-            Formula/rig.rb
-          grep -q "sha256 \"${SHA256}\"" Formula/rig.rb \
-            || { echo "::error::formula sha256 was not updated"; exit 1; }
-          if ! git diff --quiet -- Formula/rig.rb; then
-            git commit -am "Formula/rig.rb: update to ${GITHUB_REF_NAME}"
+
+      - name: Render Formula/rig.rb and release-hashes.json
+        run: |
+          set -euo pipefail
+          version="${GITHUB_REF_NAME#v}"
+          asset() { echo "dist/rig-${version}-$1.tar.gz"; }
+          hex() { sha256sum "$1" | cut -d' ' -f1; }
+          sri() { printf 'sha256-%s' "$(openssl dgst -sha256 -binary "$1" | openssl base64 -A)"; }
+
+          linux_x86_64="$(asset x86_64-unknown-linux-musl)"
+          linux_arm64="$(asset aarch64-unknown-linux-musl)"
+          darwin_x86_64="$(asset x86_64-apple-darwin)"
+          darwin_arm64="$(asset aarch64-apple-darwin)"
+
+          sed \
+            -e "s/@VERSION@/${version}/g" \
+            -e "s/@SHA256_LINUX_X86_64@/$(hex "$linux_x86_64")/" \
+            -e "s/@SHA256_LINUX_ARM64@/$(hex "$linux_arm64")/" \
+            -e "s/@SHA256_DARWIN_X86_64@/$(hex "$darwin_x86_64")/" \
+            -e "s/@SHA256_DARWIN_ARM64@/$(hex "$darwin_arm64")/" \
+            Formula/rig.rb.template > Formula/rig.rb
+
+          if grep -q '@[A-Z0-9_]\+@' Formula/rig.rb; then
+            echo "::error::unreplaced placeholder left in Formula/rig.rb"
+            exit 1
+          fi
+
+          cat > release-hashes.json <<EOF
+          {
+            "version": "${version}",
+            "hashes": {
+              "x86_64-unknown-linux-musl": "$(sri "$linux_x86_64")",
+              "aarch64-unknown-linux-musl": "$(sri "$linux_arm64")",
+              "x86_64-apple-darwin": "$(sri "$darwin_x86_64")",
+              "aarch64-apple-darwin": "$(sri "$darwin_arm64")"
+            }
+          }
+          EOF
+
+      - name: Commit Formula/rig.rb and release-hashes.json
+        run: |
+          set -euo pipefail
+          default_branch="${{ github.event.repository.default_branch }}"
+          git add Formula/rig.rb release-hashes.json
+          if git diff --cached --quiet; then
+            echo "Nothing to commit."
+          else
+            git commit -m "release ${GITHUB_REF_NAME}: update Formula/rig.rb and release-hashes.json"
             git push origin "HEAD:${default_branch}"
           fi
