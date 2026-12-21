@@ -28,9 +28,13 @@ nix profile install github:Pingid/rig
 nix run github:Pingid/rig -- --help
 ```
 
-The Nix build adds `ssh`, `tar` and `rsync` to the end of the wrapped binary's
-`PATH`, so it works on a minimal profile. Your own `ssh` still comes first, so
-macOS-only options such as `UseKeychain` in `~/.ssh/config` keep working.
+Homebrew and Nix both install the prebuilt binary from the
+[latest release](https://github.com/Pingid/rig/releases), so neither needs a
+Rust toolchain. The Nix build additionally adds `ssh`, `tar` and `rsync` to the
+end of the wrapped binary's `PATH`, so it works on a minimal profile. Your own
+`ssh` still comes first, so macOS-only options such as `UseKeychain` in
+`~/.ssh/config` keep working. (If a release predates the binary assets, Nix
+falls back to building from source.)
 
 ### Cargo
 
@@ -114,6 +118,9 @@ The tunnel stays open until you press Ctrl-C.
 
 ### Shell completion
 
+Homebrew installs completions for bash, zsh and fish automatically. For other
+installs, wire them up yourself:
+
 ```sh
 source <(COMPLETE=zsh rig)      # ~/.zshrc
 source <(COMPLETE=bash rig)     # ~/.bashrc
@@ -171,7 +178,9 @@ only fish provides flag completions.
 3. Push a tag matching `v*.*.*` (e.g. `v0.2.0`).
 
 The [release workflow](.github/workflows/release.yml) first checks that the
-`Cargo.toml` version matches the tag, because the archive is built from the
-tag. It then publishes the source archive as a GitHub release and commits the
-new version, URL and checksum into `Formula/rig.rb`, which builds from that
-archive with Cargo.
+`Cargo.toml` version matches the tag. It then builds a static Linux binary
+(`x86_64`/`aarch64`) and a macOS binary (`x86_64`/`aarch64`), attaches them to a
+GitHub release as `rig-<version>-<target>.tar.gz`, and commits the new version,
+URLs and checksums into `Formula/rig.rb` (rendered from `Formula/rig.rb.template`)
+and `release-hashes.json`, which the [Nix flake](flake.nix) reads. Homebrew and
+Nix install the binaries from that release.
